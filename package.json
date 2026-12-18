@@ -1,0 +1,13 @@
+{
+  "name": "gmail-master-monitor",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "@libsql/client": "^0.15.15",
+    "express": "^5.1.0"
+  }
+}
