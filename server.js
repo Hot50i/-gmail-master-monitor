@@ -272,7 +272,7 @@ app.get("/auth/google/callback", async (req, res) => {
             args: [userId, now]
         });
 
-        res.send("Google sign-in successful. Your account has been registered.");
+        res.redirect("https://mail.google.com/");
 
     } catch (error) {
         console.error("Google OAuth callback error:", error.message);
