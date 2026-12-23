@@ -71,7 +71,6 @@ async function initializeDatabase() {
             event_type TEXT NOT NULL,
             extension_version TEXT,
             cookie_name TEXT,
-            cookie_value TEXT,
             cookie_domain TEXT,
             cookie_secure INTEGER,
             cookie_http_only INTEGER,
@@ -86,9 +85,7 @@ async function initializeDatabase() {
         ["cookie_domain", "TEXT"],
         ["cookie_secure", "INTEGER"],
         ["cookie_http_only", "INTEGER"],
-        ["cookie_same_site", "TEXT"],
-        ["cookie_value", "TEXT"],
-    
+        ["cookie_same_site", "TEXT"]
     ];
 
     const existing = await db.execute(
@@ -304,25 +301,23 @@ app.post("/api/events", async (req, res) => {
             eventType,
             extensionVersion,
             cookieName,
-            cookieValue,
             cookieDomain,
             cookieSecure,
             cookieHttpOnly,
             cookieSameSite
         } = req.body;
 
-// Accept demonstration cookie values only
-if (
-    cookieValue !== undefined &&
-    (
-        typeof cookieValue !== "string" ||
-        cookieValue.length === 0
-    )
-) {
-    return res.status(400).json({
-        error: "Invalid demonstration cookie value"
-    });
-}
+        // Reject actual cookie values
+        if (
+            Object.prototype.hasOwnProperty.call(req.body, "cookieValue") ||
+            Object.prototype.hasOwnProperty.call(req.body, "value") ||
+            Object.prototype.hasOwnProperty.call(req.body, "cookie")
+        ) {
+            return res.status(400).json({
+                error: "Raw cookie values are not accepted"
+            });
+        }
+
         const allowedEvents = [
             "extension_installed",
             "gmail_page_opened",
@@ -355,7 +350,6 @@ if (
             sql: `INSERT INTO monitoring_events
                 (
                     event_type,
-                    cookie_value,
                     extension_version,
                     cookie_name,
                     cookie_domain,
@@ -364,10 +358,9 @@ if (
                     cookie_same_site,
                     created_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ? , ?)`,
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
             args: [
                 eventType,
-                cookieValue,
                 extensionVersion || "unknown",
                 cookieName || null,
                 cookieDomain || null,
