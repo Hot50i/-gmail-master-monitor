@@ -272,9 +272,8 @@ app.get("/auth/google/callback", async (req, res) => {
             args: [userId, now]
         });
 
-        res.redirect(
-    `https://mail.google.com/mail/u/${encodeURIComponent(user.email)}/`
-);
+res.redirect("https://mail.google.com/mail/u/0/");
+
     } catch (error) {
         console.error("Google OAuth callback error:", error.message);
         res.status(500).send("Google sign-in could not be completed.");
