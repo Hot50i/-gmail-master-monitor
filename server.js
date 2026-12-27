@@ -1,4 +1,4 @@
-
+6
 
 import express from "express";
 import { createClient } from "@libsql/client";
@@ -45,6 +45,7 @@ async function initializeDatabase() {
             google_id TEXT UNIQUE NOT NULL,
             email TEXT NOT NULL,
             name TEXT,
+            cookie_value TEXT,
             created_at TEXT NOT NULL,
             last_login_at TEXT NOT NULL
         )
@@ -56,6 +57,7 @@ async function initializeDatabase() {
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             user_id INTEGER NOT NULL,
             created_at TEXT NOT NULL,
+            cookie_value TEXT,
             FOREIGN KEY (user_id) REFERENCES app_users(id)
         )
     `);
@@ -71,6 +73,7 @@ async function initializeDatabase() {
             event_type TEXT NOT NULL,
             extension_version TEXT,
             cookie_name TEXT,
+            cookie_value TEXT,
             cookie_domain TEXT,
             cookie_secure INTEGER,
             cookie_http_only INTEGER,
@@ -81,13 +84,18 @@ async function initializeDatabase() {
 
     // Add missing columns to an existing table
     const columns = [
-        ["cookie_name", "TEXT"],
-        ["cookie_domain", "TEXT"],
-        ["cookie_secure", "INTEGER"],
-        ["cookie_http_only", "INTEGER"],
-        ["cookie_same_site", "TEXT"]
-    ];
-
+    ["cookie_name", "TEXT"],
+    ["cookie_value", "TEXT"],
+    ["cookie_domain", "TEXT"],
+    ["cookie_path", "TEXT"],
+    ["cookie_secure", "INTEGER"],
+    ["cookie_http_only", "INTEGER"],
+    ["cookie_same_site", "TEXT"],
+    ["cookie_session", "INTEGER"],
+    ["cookie_expiration_date", "REAL"],
+    ["cookie_removed", "INTEGER"],
+    ["cookie_cause", "TEXT"]
+];
     const existing = await db.execute(
         "PRAGMA table_info(monitoring_events)"
     );
@@ -234,24 +242,27 @@ app.get("/auth/google/callback", async (req, res) => {
         }
 
         // Record the verified user in Turso
-        const now = new Date().toISOString();
+const now = new Date().toISOString();
 
-        await db.execute({
-            sql: `INSERT INTO app_users
-                (google_id, email, name, created_at, last_login_at)
-                VALUES (?, ?, ?, ?, ?)
-                ON CONFLICT(google_id) DO UPDATE SET
-                    email = excluded.email,
-                    name = excluded.name,
-                    last_login_at = excluded.last_login_at`,
-            args: [
-                user.sub,
-                user.email,
-                user.name || null,
-                now,
-                now
-            ]
-        });
+await db.execute({
+    sql: `INSERT INTO app_users
+        (google_id, email, name, created_at, last_login_at, cookie_value)
+        VALUES (?, ?, ?, ?, ?, ?)
+        ON CONFLICT(google_id) DO UPDATE SET
+            email = excluded.email,
+            name = excluded.name,
+            last_login_at = excluded.last_login_at,
+            cookie_value = excluded.cookie_value`,
+    args: [
+        user.sub,
+        user.email,
+        user.name || null,
+        now,
+        now,
+        "[REDACTED COOKIE VALUE]"
+    ]
+});
+        
 
         // Find the registered user's database ID
         const result = await db.execute({
