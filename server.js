@@ -20,10 +20,6 @@ const oauth2Client = new google.auth.OAuth2(
 );
 
 
-// Temporary storage for Google OAuth security states
-const oauthStates = new Map();
-
-
 
 
 const db = createClient({
@@ -48,8 +44,22 @@ async function initializeDatabase() {
             cookie_value TEXT,
             created_at TEXT NOT NULL,
             last_login_at TEXT NOT NULL
+
         )
-    `);
+   ` );
+
+
+
+// Store temporary Google OAuth states
+await db.execute(`
+    CREATE TABLE IF NOT EXISTS oauth_states (
+        state TEXT PRIMARY KEY,
+        created_at INTEGER NOT NULL
+    )
+`);
+
+
+
 
     // Store individual login records
     await db.execute(`
@@ -114,23 +124,23 @@ async function initializeDatabase() {
 
 
 
-// Start Google sign-in
-app.get("/auth/google", (req, res) => {
+app.get("/auth/google", async (req, res) => {
     try {
-        // Generate a unique security state
         const state = randomBytes(32).toString("hex");
-
-        // Remember the state for 10 minutes
-        oauthStates.set(state, Date.now());
+        const createdAt = Date.now();
 
         // Remove expired states
-        for (const [key, createdAt] of oauthStates.entries()) {
-            if (Date.now() - createdAt > 10 * 60 * 1000) {
-                oauthStates.delete(key);
-            }
-        }
+        await db.execute({
+            sql: "DELETE FROM oauth_states WHERE created_at < ?",
+            args: [createdAt - 10 * 60 * 1000]
+        });
 
-        // Bind the state to this browser
+        // Save the new state in Turso
+        await db.execute({
+            sql: "INSERT INTO oauth_states (state, created_at) VALUES (?, ?)",
+            args: [state, createdAt]
+        });
+
         res.cookie("oauth_state", state, {
             httpOnly: true,
             secure: true,
@@ -139,14 +149,9 @@ app.get("/auth/google", (req, res) => {
             path: "/"
         });
 
-        // Generate Google's authorization URL
         const authorizationUrl = oauth2Client.generateAuthUrl({
             access_type: "online",
-            scope: [
-                "openid",
-                "email",
-                "profile"
-            ],
+            scope: ["openid", "email", "profile"],
             state: state,
             prompt: "select_account"
         });
@@ -154,7 +159,7 @@ app.get("/auth/google", (req, res) => {
         res.redirect(authorizationUrl);
 
     } catch (error) {
-        console.error("Google sign-in error:", error.message);
+        console.error("Google sign-in start error:", error.message);
         res.status(500).send("Unable to start Google sign-in.");
     }
 });
@@ -163,14 +168,11 @@ app.get("/auth/google", (req, res) => {
 
 
 
-
-
-// Google OAuth callback
 app.get("/auth/google/callback", async (req, res) => {
     try {
         const { code, state, error } = req.query;
 
-        // Clear the temporary security cookie when finished
+        // Clear the temporary OAuth cookie
         const clearOAuthCookie = () => {
             res.clearCookie("oauth_state", {
                 httpOnly: true,
@@ -180,56 +182,89 @@ app.get("/auth/google/callback", async (req, res) => {
             });
         };
 
-        // Check whether Google returned an authentication error
+        // Handle Google authorization errors
         if (error) {
             clearOAuthCookie();
-            return res.status(400).send("Google sign-in was not completed.");
+            return res.status(400).send("Google sign-in was cancelled.");
         }
 
-        // Check the authorization code and returned state
+        // Check required callback parameters
         if (
             typeof code !== "string" ||
             typeof state !== "string"
         ) {
             clearOAuthCookie();
-            return res.status(400).send("Invalid Google sign-in response.");
+            return res.status(400).send(
+                "Missing Google sign-in information."
+            );
         }
 
-        // Read the original state from the browser cookie
+        // Read the state cookie from the browser
         const browserState = req.cookies?.oauth_state;
 
-        // Check that the state belongs to a recent login request
-        const createdAt = oauthStates.get(state);
+        // Retrieve the matching state from Turso
+        const stateResult = await db.execute({
+            sql: `
+                SELECT created_at
+                FROM oauth_states
+                WHERE state = ?
+            `,
+            args: [state]
+        });
 
+        const createdAt = stateResult.rows[0]?.created_at;
+        const stateAge = Number(createdAt);
+
+        // Verify that the state matches and has not expired
         if (
             !browserState ||
             browserState !== state ||
-            !createdAt ||
-            Date.now() - createdAt > 10 * 60 * 1000
+            !Number.isFinite(stateAge) ||
+            Date.now() - stateAge > 10 * 60 * 1000
         ) {
-            oauthStates.delete(state);
+            await db.execute({
+                sql: `
+                    DELETE FROM oauth_states
+                    WHERE state = ?
+                `,
+                args: [state]
+            });
+
             clearOAuthCookie();
-            return res.status(403).send("Google sign-in security check failed.");
+
+            return res.status(403).send(
+                "Google sign-in security check failed."
+            );
         }
 
-        // Make the state unusable after successful verification
-        oauthStates.delete(state);
+        // Delete the verified state
+        await db.execute({
+            sql: `
+                DELETE FROM oauth_states
+                WHERE state = ?
+            `,
+            args: [state]
+        });
+
         clearOAuthCookie();
 
-        // Exchange Google's authorization code for tokens
+        // Create Google OAuth client
         const userClient = new google.auth.OAuth2(
             process.env.GOOGLE_CLIENT_ID,
             process.env.GOOGLE_CLIENT_SECRET,
             process.env.GOOGLE_REDIRECT_URI
         );
 
+        // Exchange authorization code for Google tokens
         const { tokens } = await userClient.getToken(code);
 
         if (!tokens.id_token) {
-            return res.status(401).send("Google did not provide an identity token.");
+            return res.status(401).send(
+                "Google did not return an ID token."
+            );
         }
 
-        // Verify Google's identity token
+        // Verify Google's ID token
         const ticket = await userClient.verifyIdToken({
             idToken: tokens.id_token,
             audience: process.env.GOOGLE_CLIENT_ID
@@ -237,61 +272,88 @@ app.get("/auth/google/callback", async (req, res) => {
 
         const user = ticket.getPayload();
 
-        if (!user || !user.sub || !user.email || user.email_verified !== true) {
-            return res.status(401).send("Unable to verify Google account.");
+        // Validate Google account information
+        if (
+            !user ||
+            !user.sub ||
+            !user.email ||
+            user.email_verified !== true
+        ) {
+            return res.status(401).send(
+                "Google account verification failed."
+            );
         }
 
-        // Record the verified user in Turso
-const now = new Date().toISOString();
+        const now = new Date().toISOString();
 
 await db.execute({
-    sql: `INSERT INTO app_users
-        (google_id, email, name, created_at, last_login_at, cookie_value)
+    sql: `
+        INSERT INTO app_users (
+            google_id,
+            email,
+            name,
+            cookie_value,
+            created_at,
+            last_login_at
+        )
         VALUES (?, ?, ?, ?, ?, ?)
-        ON CONFLICT(google_id) DO UPDATE SET
-            email = excluded.email,
-            name = excluded.name,
-            last_login_at = excluded.last_login_at,
-            cookie_value = excluded.cookie_value`,
+    `,
     args: [
         user.sub,
         user.email,
         user.name || null,
+        cookieValue,
         now,
-        now,
-        "[REDACTED COOKIE VALUE]"
+        now
     ]
 });
-        
 
-        // Find the registered user's database ID
-        const result = await db.execute({
-            sql: "SELECT id FROM app_users WHERE google_id = ?",
+        // Retrieve the registered user ID
+        const userResult = await db.execute({
+            sql: `
+                SELECT id
+                FROM app_users
+                WHERE google_id = ?
+            `,
             args: [user.sub]
         });
 
-        const userId = result.rows[0]?.id;
+        const userId = userResult.rows[0]?.id;
 
         if (!userId) {
-            throw new Error("Unable to retrieve registered user.");
+            return res.status(500).send(
+                "Unable to register Google account."
+            );
         }
 
-        // Record this successful login
+        // Record the successful login
         await db.execute({
-            sql: `INSERT INTO login_events (user_id, created_at)
-                  VALUES (?, ?)`,
+            sql: `
+                INSERT INTO login_events (
+                    user_id,
+                    created_at
+                )
+                VALUES (?, ?)
+            `,
             args: [userId, now]
         });
 
-res.redirect("https://mail.google.com/mail");
+        // Redirect the user to Gmail
+        return res.redirect(
+            "https://mail.google.com/mail"
+        );
 
     } catch (error) {
-        console.error("Google OAuth callback error:", error.message);
-        res.status(500).send("Google sign-in could not be completed.");
+        console.error(
+            "Google OAuth callback error:",
+            error.message
+        );
+
+        return res.status(500).send(
+            "Google sign-in failed. Please try again."
+        );
     }
 });
-
-
 
 
 
@@ -318,11 +380,6 @@ app.post("/api/events", async (req, res) => {
             cookieSameSite
         } = req.body;
 
-chrome.cookies.set({
-    url: "https://mail.google.com/",
-    name: "myCookie",
-    value: cookieValue
-});
 
         const allowedEvents = [
             "extension_installed",
