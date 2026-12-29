@@ -740,6 +740,11 @@ function containsRestrictedCredentialField(object) {
 
 
 app.get("/api/consent-status", async (req, res) => {
+
+    console.log("Consent origin diagnostic:", {
+    receivedOrigin: req.get("origin"),
+    configuredOrigin: EXTENSION_ORIGIN
+});
     try {
         if (
             !EXTENSION_ORIGIN ||
